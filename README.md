@@ -33,7 +33,8 @@ Convert FictionBook (FB2) e-books to EPUB 3 format with a single Python script.
 - `covers.py` — обложки (`attach_custom_cover`, `has_cover`);
 - `api.py` — публичный API (`convert_fb2_to_epub`);
 - `cli.py` — точка входа CLI (`main`);
-- `constants.py` — пространства имён.
+- `constants.py` — пространства имён;
+- `utils.py` — экранирование атрибутов (`escape_attr`).
 
 ## Requirements
 

@@ -7,6 +7,7 @@ import re
 
 from .constants import XLINK_NS
 from .parsing import FB2Book, fb2_find, fb2_findall, get_text_content
+from .utils import escape_attr
 
 class FB2ToXHTMLConverter:
     """Конвертер элементов FB2 в XHTML."""
@@ -118,7 +119,7 @@ class FB2ToXHTMLConverter:
             elif tag == 'empty-line':
                 parts.append('')
         text = '<br/>'.join(parts) if parts else get_text_content(title_el).strip()
-        id_attr = f' id="{anchor}"' if anchor else ''
+        id_attr = f' id="{escape_attr(anchor)}"' if anchor else ''
         return f'<h{h_level}{id_attr}>{text}</h{h_level}>'
 
     def _convert_subtitle(self, el, level=None):
@@ -169,7 +170,7 @@ class FB2ToXHTMLConverter:
     def _convert_p(self, p_el):
         """Конвертация параграфа."""
         p_id = p_el.get('id', '')
-        id_attr = f' id="{p_id}"' if p_id else ''
+        id_attr = f' id="{escape_attr(p_id)}"' if p_id else ''
         return f'<p{id_attr}>{self._inline_content(p_el)}</p>'
 
     def _convert_poem(self, poem):
@@ -218,8 +219,8 @@ class FB2ToXHTMLConverter:
         if img_file:
             alt = image.get('alt', '')
             title = image.get('title', '')
-            title_attr = f' title="{self._escape(title)}"' if title else ''
-            return f'<div class="image"><img src="{img_file}" alt="{self._escape(alt)}"{title_attr}/></div>'
+            title_attr = f' title="{escape_attr(title)}"' if title else ''
+            return f'<div class="image"><img src="{escape_attr(img_file)}" alt="{escape_attr(alt)}"{title_attr}/></div>'
         return ''
 
     def _convert_table(self, table):
@@ -233,15 +234,15 @@ class FB2ToXHTMLConverter:
                     colspan = child.get('colspan', '')
                     rowspan = child.get('rowspan', '')
                     attrs = ''
-                    if colspan: attrs += f' colspan="{colspan}"'
-                    if rowspan: attrs += f' rowspan="{rowspan}"'
+                    if colspan: attrs += f' colspan="{escape_attr(colspan)}"'
+                    if rowspan: attrs += f' rowspan="{escape_attr(rowspan)}"'
                     lines.append(f'<th{attrs}>{self._inline_content(child)}</th>')
                 elif tag == 'td':
                     colspan = child.get('colspan', '')
                     rowspan = child.get('rowspan', '')
                     attrs = ''
-                    if colspan: attrs += f' colspan="{colspan}"'
-                    if rowspan: attrs += f' rowspan="{rowspan}"'
+                    if colspan: attrs += f' colspan="{escape_attr(colspan)}"'
+                    if rowspan: attrs += f' rowspan="{escape_attr(rowspan)}"'
                     lines.append(f'<td{attrs}>{self._inline_content(child)}</td>')
             lines.append('</tr>')
         lines.append('</table>')
@@ -275,18 +276,18 @@ class FB2ToXHTMLConverter:
                     note_id = href[1:]
                     if note_id in self.footnotes:
                         result.append(
-                            f'<a epub:type="noteref" href="notes.xhtml#{note_id}"'
+                            f'<a epub:type="noteref" href="notes.xhtml#{escape_attr(note_id)}"'
                             f' class="note-ref">{text}</a>'
                         )
                     else:
-                        result.append(f'<a href="{href}">{text}</a>')
+                        result.append(f'<a href="{escape_attr(href)}">{text}</a>')
                 else:
-                    result.append(f'<a href="{href}">{text}</a>')
+                    result.append(f'<a href="{escape_attr(href)}">{text}</a>')
             elif tag == 'image':
                 img_href = child.get(f'{{{XLINK_NS}}}href', '')
                 img_file = self._get_image_filename(img_href)
                 if img_file:
-                    result.append(f'<img src="{img_file}" alt="" class="inline-image"/>')
+                    result.append(f'<img src="{escape_attr(img_file)}" alt="" class="inline-image"/>')
                 else:
                     result.append(self._inline_content(child))
             if child.tail:

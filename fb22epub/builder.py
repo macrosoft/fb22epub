@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from .images import _image_dimensions
 from .parsing import FB2Book, fb2_find, get_text_content
 from .xhtml import FB2ToXHTMLConverter
+from .utils import escape_attr
 
 class EPUBBuilder:
     """Построитель EPUB 3 файла."""
@@ -551,7 +552,7 @@ th {
             f'xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" '
             f'width="100%" height="100%" viewBox="0 0 {width} {height}" '
             f'preserveAspectRatio="xMidYMid meet">'
-            f'<image width="{width}" height="{height}" xlink:href="{img_file}"/>'
+            f'<image width="{width}" height="{height}" xlink:href="{escape_attr(img_file)}"/>'
             f'</svg>'
         )
 
@@ -591,7 +592,7 @@ th {
         """Построение страницы примечаний."""
         lines = ['<section epub:type="endnotes">', '<h1>Примечания</h1>']
         for note_id, section in self.converter.footnotes.items():
-            lines.append(f'<aside epub:type="footnote" id="{note_id}" class="footnote">')
+            lines.append(f'<aside epub:type="footnote" id="{escape_attr(note_id)}" class="footnote">')
             for child in section:
                 tag = self.converter._local_tag(child)
                 if tag == 'title':
@@ -627,9 +628,9 @@ th {
             '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="BookId">',
             '',
             '  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">',
-            f'    <dc:identifier id="BookId">urn:uuid:{self.book.book_id}</dc:identifier>',
+            f'    <dc:identifier id="BookId">urn:uuid:{escape_attr(self.book.book_id)}</dc:identifier>',
             f'    <dc:title>{self._escape_xml(self.book.title)}</dc:title>',
-            f'    <dc:language>{self.book.lang}</dc:language>',
+            f'    <dc:language>{escape_attr(self.book.lang)}</dc:language>',
         ]
         for author in self.book.authors:
             lines.append(f'    <dc:creator>{self._escape_xml(author)}</dc:creator>')
@@ -646,7 +647,7 @@ th {
             lines.append(f'    <meta property="belongs-to-collection">{self._escape_xml(self.book.series_name)}</meta>')
             lines.append(f'    <meta property="collection-type">series</meta>')
         if self.book.series_number:
-            lines.append(f'    <meta property="group-position">{self.book.series_number}</meta>')
+            lines.append(f'    <meta property="group-position">{escape_attr(self.book.series_number)}</meta>')
         lines.append('  </metadata>')
         lines.append('')
         
@@ -654,7 +655,7 @@ th {
         lines.append('  <manifest>')
         for item_id, filename, media_type, properties in self.manifest_items:
             props_attr = f' properties="{properties}"' if properties else ''
-            lines.append(f'    <item id="{item_id}" href="{filename}" media-type="{media_type}"{props_attr}/>')
+            lines.append(f'    <item id="{escape_attr(item_id)}" href="{escape_attr(filename)}" media-type="{escape_attr(media_type)}"{props_attr}/>')
         lines.append('  </manifest>')
         lines.append('')
         
@@ -687,7 +688,7 @@ th {
             for label, href in chapter['toc']:
                 safe_label = self._escape_xml(label)
                 target = href if href else chapter['file']
-                lines.append(f'      <li><a href="{target}">{safe_label}</a></li>')
+                lines.append(f'      <li><a href="{escape_attr(target)}">{safe_label}</a></li>')
         if self.converter.footnotes:
             lines.append(f'      <li><a href="notes.xhtml">Примечания</a></li>')
         lines.extend([
@@ -703,7 +704,7 @@ th {
         style_attr = f' style="{body_style}"' if body_style else ''
         return f'''<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="{self.book.lang}">
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="{escape_attr(self.book.lang)}">
 <head>
 <meta charset="UTF-8"/>
 <title>{self._escape_xml(title)}</title>
