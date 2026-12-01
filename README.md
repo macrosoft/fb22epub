@@ -22,6 +22,19 @@ Convert FictionBook (FB2) e-books to EPUB 3 format with a single Python script.
 - **Frontmatter**: sections without a title at the beginning of the book (title page, copyright, annotation) are placed in frontmatter.
 - **Style**: included `style.css` for a reader-friendly layout.
 
+## Structure
+
+Реализация разбита на пакет `fb22epub/` (public API остаётся тем же):
+
+- `images.py` — чтение размеров/форматов изображений, загрузка и конвертация обложек;
+- `parsing.py` — парсер FB2 (`FB2Book`), `fb2_find`/`fb2_findall`, `get_text_content`;
+- `xhtml.py` — конвертация элементов FB2 в XHTML (`FB2ToXHTMLConverter`);
+- `builder.py` — сборка EPUB (`EPUBBuilder`: chapters, OPF, nav, container);
+- `covers.py` — обложки (`attach_custom_cover`, `has_cover`);
+- `api.py` — публичный API (`convert_fb2_to_epub`);
+- `cli.py` — точка входа CLI (`main`);
+- `constants.py` — пространства имён.
+
 ## Requirements
 
 - Python 3.6+
@@ -36,7 +49,11 @@ pip install lxml Pillow
 
 ```bash
 python fb22epub.py <input.fb2> [output.epub] [--cover <image>]
+# или
+python -m fb22epub <input.fb2> [output.epub] [--cover <image>]
 ```
+
+`fb22epub.py` — совместимая обёртка; реализация лежит в пакете `fb22epub/`.
 
 `--cover` / `-c` sets your own cover image. PNG, JPEG, GIF, and WebP are embedded as-is;
 AVIF, HEIC, BMP, TIFF, and anything else Pillow can open are converted to JPEG
