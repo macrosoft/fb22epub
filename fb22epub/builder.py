@@ -137,13 +137,26 @@ th {
     def __init__(self, book: FB2Book):
         self.book = book
         self.converter = FB2ToXHTMLConverter(book)
-        # Словари: file, title, content, toc [(label, href), ...]
+        # Словари: file, title, content, toc — вложенные записи [{'label','href','children':[...]}]
         self.chapters = []
         self.spine_items = []  # (id, filename)
         self.manifest_items = []  # (id, filename, media_type, properties)
         self.frontmatter_content = ""
         self.chapter_idx = 1
-        self.part_idx = 1
+        self.nav_entries = []  # вложенные записи оглавления: {'label', 'href', 'children': [...]}
+
+    @staticmethod
+    def _toc_entry(label, href, children=None):
+        """Корневой элемент вложенной записи оглавления."""
+        return {'label': label, 'href': href,
+                'children': children if children is not None else []}
+
+    def _count_entries(self, entries):
+        """Общее число записей (включая вложенные) в списке элементов оглавления."""
+        total = 0
+        for entry in entries:
+            total += 1 + self._count_entries(entry['children'])
+        return total
 
     def build(self, output_path):
         """Построение EPUB-файла."""
@@ -185,7 +198,7 @@ th {
             
             # OPF
             epub.writestr('OEBPS/content.opf', self._build_opf())
-        toc_items = sum(len(c['toc']) for c in self.chapters)
+        toc_items = self._count_entries(self.nav_entries)
         print(f'EPUB создан: {output_path} '
               f'(файлов глав: {len(self.chapters)}, пунктов оглавления: {toc_items})')
 
@@ -368,35 +381,49 @@ th {
         Заголовок части печатается в начале первой созданной главы и
         связывается из оглавления якорем. Вложенные прозрачные части
         сворачиваются рекурсивно на том же уровне.
+
+        Возвращает вложенную запись оглавления (или None, если у части
+        нет заголовка), либо запись страховочной главы, если ничего
+        не вынеслось.
         """
         first_idx = len(self.chapters)
+        children = []
         for child in section:
             if self.converter._local_tag(child) != 'section':
                 continue
             if self._can_split(child, level + 1):
-                self._add_section_files(child, level + 1)
+                entry = self._add_section_files(child, level + 1)
+                if entry:
+                    children.append(entry)
             elif self._is_transparent_part(child, level):
-                self._fold_part_files(child, level)
+                entry = self._fold_part_files(child, level)
+                if entry:
+                    children.append(entry)
         if len(self.chapters) == first_idx:
             # Страховка: ничего не вынеслось — выводим секцию целиком главой.
             title = self._section_title(section)
+            entry = self._toc_entry(title, None)
             self._add_chapter(title,
                               self.converter.convert_section(section, level),
-                              [(title, None)])
-            return
+                              [entry])
+            entry['href'] = self.chapters[-1]['file']
+            return entry
         title = self._title_text(section)
         if not title:
-            return
-        anchor = f'part-{self.part_idx}'
-        self.part_idx += 1
+            return None
+        anchor = self.converter.anchor_for(section)
         first = self.chapters[first_idx]
         heading = self.converter._convert_title(fb2_find(section, 'title'),
                                                 level, anchor)
         first['content'] = heading + '\n' + first['content']
-        first['toc'].insert(0, (title, f"{first['file']}#{anchor}"))
+        return self._toc_entry(title, f"{first['file']}#{anchor}", children)
 
     def _add_chapter(self, title, content, toc):
-        """Регистрация файла главы в chapters/manifest/spine."""
+        """Регистрация файла главы в chapters/manifest/spine.
+
+        toc — список вложенных записей оглавления (обычно одна).
+        Возвращает первую запись (корневую) или None.
+        """
         stem = f'chapter_{self.chapter_idx:03d}'
         self.chapter_idx += 1
         self.chapters.append({
@@ -407,6 +434,7 @@ th {
         })
         self.manifest_items.append((stem, f'{stem}.xhtml', 'application/xhtml+xml', ''))
         self.spine_items.append((stem, f'{stem}.xhtml'))
+        return toc[0] if toc else None
 
     def _add_subtitle_files(self, section, level, frontmatter_parts=None):
         """Нарезка плоской секции по <subtitle>-главам: каждая — свой файл.
@@ -430,6 +458,7 @@ th {
                 # Вложенная секция: вступление приклеивается к первой главе.
                 prefix = content + '\n'
 
+        entries = []
         for n, start in enumerate(starts):
             end = starts[n + 1] if n + 1 < len(starts) else len(children)
             group = children[start:end]
@@ -438,16 +467,49 @@ th {
                 + '\n'.join(self.converter._convert_children(group[1:], level))
             if n == 0 and prefix:
                 content = prefix + content
-            self._add_chapter(title, content, [(title, None)])
+            entry = self._toc_entry(title, None)
+            self._add_chapter(title, content, [entry])
+            entry['href'] = self.chapters[-1]['file']
+            entries.append(entry)
+        return entries
+
+    def _inline_entry(self, section, level, chapter_file):
+        """Запись оглавления для секции, рендерящейся внутри файла главы.
+
+        Связь указывает на заголовок внутри файла (якорь), вложенные секции
+        добавляются как дети записи.
+        """
+        title = self._section_title(section)
+        if not title:
+            return None
+        # Якорь рендерится только для секций с настоящим <title>; секции с
+        # инферированным заголовком ссылаются на файл главы целиком.
+        title_el = fb2_find(section, 'title')
+        if title_el is not None:
+            href = f"{chapter_file}#{self.converter.anchor_for(section)}"
+        else:
+            href = chapter_file
+        children = []
+        for kid in section:
+            if self.converter._local_tag(kid) != 'section':
+                continue
+            child_entry = self._inline_entry(kid, level + 1, chapter_file)
+            if child_entry:
+                children.append(child_entry)
+        return self._toc_entry(title, href, children)
 
     def _add_section_files(self, section, level, frontmatter_parts=None):
-        """Файлы для секции и всех вложенных секций, которые уходят в отдельные файлы."""
+        """Файлы для секции и всех вложенных секций, которые уходят в отдельные файлы.
+
+        Возвращает вложенную запись оглавления (dict) либо список записей
+        (для плоских секций по <subtitle> — по одной на каждую главу),
+        либо None, если раздел не получил оглавления.
+        """
         kids = [c for c in section if self.converter._local_tag(c) == 'section']
 
         # Плоская секция без заголовка: главы помечены <subtitle>.
         if not kids and self._has_subtitle_chapters(section):
-            self._add_subtitle_files(section, level, frontmatter_parts)
-            return
+            return self._add_subtitle_files(section, level, frontmatter_parts)
 
         splittable = [c for c in kids if self._can_split(c, level + 1)]
         parts = [c for c in kids if c not in splittable
@@ -458,38 +520,56 @@ th {
         # отдельного файла: её заголовок печатается в начале первой главы.
         if (splittable or parts) and len(splittable) + len(parts) == len(kids) \
                 and not self._section_has_own_content(section):
-            self._fold_part_files(section, level)
-            return
-
-        pending = []
+            return self._fold_part_files(section, level)
 
         def split(el, _level):
             if self._can_split(el, _level):
-                pending.append((el, False))
                 return True
             if self._is_transparent_part(el, level):
-                pending.append((el, True))
                 return True
             return False
 
         content = self.converter.convert_section(section, level, split)
         if not title:
             title = '***'
-        self._add_chapter(title, content, [(title, None)])
-        for kid, is_part in pending:
-            if is_part:
-                self._fold_part_files(kid, level)
+        entry = self._toc_entry(title, None)
+        self._add_chapter(title, content, [entry])
+        file = self.chapters[-1]['file']
+        # Якорь рендерится только для секций с настоящим <title>; для
+        # секций с инферированным заголовком ссылка ведёт на файл целиком.
+        title_el = fb2_find(section, 'title')
+        if title_el is not None:
+            entry['href'] = f"{file}#{self.converter.anchor_for(section)}"
+        else:
+            entry['href'] = file
+
+        # Вложенные записи строятся в документном порядке.
+        for kid in kids:
+            if kid in splittable:
+                kid_entry = self._add_section_files(kid, level + 1)
+                if kid_entry:
+                    entry['children'].append(kid_entry)
+            elif kid in parts:
+                part_entry = self._fold_part_files(kid, level)
+                if part_entry:
+                    entry['children'].append(part_entry)
             else:
-                self._add_section_files(kid, level + 1)
+                inline_entry = self._inline_entry(kid, level + 1, file)
+                if inline_entry:
+                    entry['children'].append(inline_entry)
+        return entry
 
     def _prepare_chapters(self):
-        """Подготовка глав из секций FB2."""
+        """Подготовка глав и вложенного оглавления из секций FB2."""
         self.frontmatter_content = ""
+        self.nav_entries = []
         if not self.book.sections:
             if self.book.body_element is not None:
                 content = self.converter.convert_section(self.book.body_element, 1)
-                self._add_chapter(self.book.title, content,
-                                  [(self.book.title, None)])
+                entry = self._toc_entry(self.book.title, None)
+                self._add_chapter(self.book.title, content, [entry])
+                entry['href'] = self.chapters[-1]['file']
+                self.nav_entries.append(entry)
             return
 
         frontmatter_parts = []
@@ -505,12 +585,18 @@ th {
                 # во frontmatter — но только пока мы в этой зоне книги.
                 parts = frontmatter_parts if not found_first_title else None
                 found_first_title = True
-                self._add_section_files(section, 1, parts)
+                entries = self._add_section_files(section, 1, parts)
+                if isinstance(entries, list):
+                    self.nav_entries.extend(entries)
+                elif entries:
+                    self.nav_entries.append(entries)
 
         if not self.chapters and frontmatter_parts:
             # Если вообще нет заголовков, делаем всё одной главой
-            self._add_chapter(self.book.title, '\n'.join(frontmatter_parts),
-                              [(self.book.title, None)])
+            entry = self._toc_entry(self.book.title, None)
+            self._add_chapter(self.book.title, '\n'.join(frontmatter_parts), [entry])
+            entry['href'] = self.chapters[-1]['file']
+            self.nav_entries.append(entry)
         elif frontmatter_parts:
             self.frontmatter_content = '\n'.join(frontmatter_parts)
             self.manifest_items.insert(0, ('frontmatter', 'frontmatter.xhtml', 'application/xhtml+xml', ''))
@@ -669,7 +755,12 @@ th {
         return '\n'.join(lines)
 
     def _build_nav(self):
-        """Построение навигационного документа (nav.xhtml)."""
+        """Построение навигационного документа (nav.xhtml).
+
+        Оглавление вложенное: пункты глав и вложенные секции (части, главы
+        под частью, подглавы внутри файла) отображаются как <ol> внутри
+        <li>, пункты без отдельного файла связываются якорем внутри главы.
+        """
         lines = [
             '<?xml version="1.0" encoding="UTF-8"?>',
             '<!DOCTYPE html>',
@@ -684,13 +775,9 @@ th {
             '    <h1>Содержание</h1>',
             '    <ol>',
         ]
-        for chapter in self.chapters:
-            for label, href in chapter['toc']:
-                safe_label = self._escape_xml(label)
-                target = href if href else chapter['file']
-                lines.append(f'      <li><a href="{escape_attr(target)}">{safe_label}</a></li>')
+        lines.extend(self._nav_items(self.nav_entries, 6))
         if self.converter.footnotes:
-            lines.append(f'      <li><a href="notes.xhtml">Примечания</a></li>')
+            lines.append('      <li><a href="notes.xhtml">Примечания</a></li>')
         lines.extend([
             '    </ol>',
             '  </nav>',
@@ -698,6 +785,24 @@ th {
             '</html>',
         ])
         return '\n'.join(lines)
+
+    def _nav_items(self, entries, indent):
+        """Рекурсивный разбор записей оглавления в строки <ol>/<li>."""
+        lines = []
+        for entry in entries:
+            safe_label = self._escape_xml(entry['label'])
+            target = entry['href'] or ''
+            if target:
+                lines.append(f'{" " * indent}<li><a href="{escape_attr(target)}">{safe_label}</a>')
+            else:
+                lines.append(f'{" " * indent}<li>{safe_label}')
+            if entry['children']:
+                child_indent = indent + 4
+                lines.append(f'{" " * (indent + 2)}<ol>')
+                lines.extend(self._nav_items(entry['children'], child_indent))
+                lines.append(f'{" " * (indent + 2)}</ol>')
+            lines.append(f'{" " * indent}</li>')
+        return lines
 
     def _wrap_xhtml(self, title, content, body_style=""):
         """Обёртка контента в полный XHTML-документ."""

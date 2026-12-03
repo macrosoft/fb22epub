@@ -16,8 +16,16 @@ class FB2ToXHTMLConverter:
         self.footnotes = {}  # id -> xhtml content
         self.image_files = {}  # id -> filename
         self.current_note_id = None
+        self._anchors = {}  # id(section) -> anchor id
         self._prepare_images()
         self._parse_notes()
+
+    def anchor_for(self, section):
+        """Стабильный анкор-идентификатор секции (для связей оглавления)."""
+        key = id(section)
+        if key not in self._anchors:
+            self._anchors[key] = f'sec-{len(self._anchors) + 1}'
+        return self._anchors[key]
 
     def _prepare_images(self):
         """Подготовка имён файлов изображений."""
@@ -57,7 +65,7 @@ class FB2ToXHTMLConverter:
         # Заголовок секции
         title_el = fb2_find(section, 'title')
         if title_el is not None:
-            lines.append(self._convert_title(title_el, level))
+            lines.append(self._convert_title(title_el, level, self.anchor_for(section)))
 
         lines.extend(self._convert_children(list(section), level, split))
         return '\n'.join(lines)
