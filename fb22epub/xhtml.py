@@ -1,19 +1,34 @@
-"""Конвертация элементов FB2 в XHTML-строки.
+"""Конвертация элементов FB2 в XHTML-элементы (xml.etree.ElementTree).
 
-Инлайн/блочный конвертер с сохранением порядка документа.
+Инлайн/блочный конвертер с сохранением порядка документа. Экранирование
+текста и значений атрибутов обеспечивает ElementTree при сериализации,
+поэтому ручное экранирование в этом модуле не используется.
 """
 import mimetypes
 import re
 
-from .constants import XLINK_NS
+from .constants import EPUB_NS, XLINK_NS
 from .parsing import FB2Book, fb2_find, fb2_findall, get_text_content
-from .utils import escape_attr
+from .utils import NBSP, x
+
+# Инлайн-теги FB2 -> теги XHTML
+INLINE_TAGS = {
+    'strong': 'strong',
+    'emphasis': 'em',
+    'strikethrough': 'del',
+    'sub': 'sub',
+    'sup': 'sup',
+    'code': 'code',
+    'style': 'span',
+}
+
 
 class FB2ToXHTMLConverter:
-    """Конвертер элементов FB2 в XHTML."""
+    """Конвертер элементов FB2 в XHTML-элементы."""
+
     def __init__(self, book: FB2Book):
         self.book = book
-        self.footnotes = {}  # id -> xhtml content
+        self.footnotes = {}  # id -> секция примечания
         self.image_files = {}  # id -> filename
         self._anchors = {}  # id(section) -> anchor id
         self._prepare_images()
@@ -52,21 +67,21 @@ class FB2ToXHTMLConverter:
         return self.image_files.get(href, '')
 
     def convert_section(self, section, level=1, split=None):
-        """Конвертация секции FB2 в XHTML-строку.
+        """Конвертация секции FB2 в список XHTML-блоков.
 
         split — необязательный колбэк (el, level) -> bool. Если он возвращает
         True для вложенной секции, она не попадает в этот файл: вызывающий
         код берёт её на себя (отдельный файл главы).
         """
-        lines = []
+        blocks = []
 
         # Заголовок секции
         title_el = fb2_find(section, 'title')
         if title_el is not None:
-            lines.append(self._convert_title(title_el, level, self.anchor_for(section)))
+            blocks.append(self._convert_title(title_el, level, self.anchor_for(section)))
 
-        lines.extend(self._convert_children(list(section), level, split))
-        return '\n'.join(lines)
+        blocks.extend(self._convert_children(list(section), level, split))
+        return blocks
 
     def _convert_children(self, children, level=1, split=None):
         """Конвертация списка элементов FB2 в список XHTML-блоков.
@@ -75,58 +90,69 @@ class FB2ToXHTMLConverter:
         секции целиком, и для произвольной группы её детей — например,
         куска между двумя <subtitle>-главами.
         """
-        lines = []
+        blocks = []
         for child in children:
             tag = self._local_tag(child)
             if tag == 'title':
                 continue
             elif tag == 'epigraph':
-                lines.append(self._convert_epigraph(child))
+                blocks.append(self._convert_epigraph(child))
             elif tag == 'annotation':
-                lines.append(self._convert_annotation(child))
+                blocks.append(self._convert_annotation(child))
             elif tag == 'image':
                 # Блочные картинки вставляются в документном порядке,
                 # а не поднимаются в начало секции.
-                lines.append(self._convert_image(child))
+                block = self._convert_image(child)
+                if block is not None:
+                    blocks.append(block)
             elif tag == 'section':
                 if split is not None and split(child, level + 1):
                     continue
-                lines.append(self.convert_section(child, level + 1))
+                blocks.extend(self.convert_section(child, level + 1))
             elif tag == 'p':
-                lines.append(self._convert_p(child))
+                blocks.append(self._convert_p(child))
             elif tag == 'poem':
-                lines.append(self._convert_poem(child))
+                blocks.append(self._convert_poem(child))
             elif tag == 'cite':
-                lines.append(self._convert_cite(child))
+                blocks.append(self._convert_cite(child))
             elif tag == 'subtitle':
-                lines.append(self._convert_subtitle(child))
+                blocks.append(self._convert_subtitle(child))
             elif tag == 'empty-line':
-                lines.append('<p class="empty-line">&#160;</p>')
+                blocks.append(x('p', {'class': 'empty-line'}, text=NBSP))
             elif tag == 'table':
-                lines.append(self._convert_table(child))
+                blocks.append(self._convert_table(child))
             elif tag == 'code':
-                lines.append(f'<pre><code>{self._escape(get_text_content(child))}</code></pre>')
+                pre = x('pre')
+                pre.append(x('code', text=get_text_content(child)))
+                blocks.append(pre)
             else:
                 # Попытка обработать как параграф
                 text = get_text_content(child)
                 if text.strip():
-                    lines.append(f'<p>{self._escape(text)}</p>')
-
-        return lines
+                    blocks.append(x('p', text=text))
+        return blocks
 
     def _convert_title(self, title_el, level=1, anchor=''):
         """Конвертация заголовка."""
-        h_level = min(level, 6)
+        h = x(f'h{min(level, 6)}')
+        if anchor:
+            h.set('id', anchor)
         parts = []
         for child in title_el:
             tag = self._local_tag(child)
             if tag == 'p':
-                parts.append(self._inline_content(child))
+                parts.append(child)
             elif tag == 'empty-line':
-                parts.append('')
-        text = '<br/>'.join(parts) if parts else get_text_content(title_el).strip()
-        id_attr = f' id="{escape_attr(anchor)}"' if anchor else ''
-        return f'<h{h_level}{id_attr}>{text}</h{h_level}>'
+                parts.append(None)
+        if parts:
+            for i, child in enumerate(parts):
+                if i:
+                    h.append(x('br'))
+                if child is not None:
+                    self._append_inline(h, child)
+        else:
+            h.text = get_text_content(title_el).strip()
+        return h
 
     def _convert_subtitle(self, el, level=None):
         """Конвертация подзаголовка.
@@ -134,180 +160,201 @@ class FB2ToXHTMLConverter:
         level задаётся только когда <subtitle> — это заголовок отдельной
         главы-файла: такой подзаголовок становится h1/h2, а не h4.
         """
-        h_level = min(level, 6) if level else 4
-        return f'<h{h_level} class="subtitle">{self._inline_content(el)}</h{h_level}>'
+        h = x(f'h{min(level, 6) if level else 4}', {'class': 'subtitle'})
+        self._append_inline(h, el)
+        return h
 
     def _convert_epigraph(self, epigraph):
         """Конвертация эпиграфа."""
-        lines = ['<div class="epigraph">']
+        div = x('div', {'class': 'epigraph'})
         for child in epigraph:
             tag = self._local_tag(child)
             if tag == 'p':
-                lines.append(f'<p>{self._inline_content(child)}</p>')
+                div.append(self._plain_p(child))
             elif tag == 'poem':
-                lines.append(self._convert_poem(child))
+                div.append(self._convert_poem(child))
             elif tag == 'cite':
-                lines.append(self._convert_cite(child))
+                div.append(self._convert_cite(child))
             elif tag == 'text-author':
-                lines.append(f'<p class="text-author">— {self._inline_content(child)}</p>')
+                div.append(self._text_author_p(child))
             elif tag == 'empty-line':
-                lines.append('<p class="empty-line">&#160;</p>')
-        lines.append('</div>')
-        return '\n'.join(lines)
+                div.append(x('p', {'class': 'empty-line'}, text=NBSP))
+        return div
 
     def _convert_annotation(self, annotation):
         """Конвертация аннотации."""
-        lines = ['<div class="annotation">']
+        div = x('div', {'class': 'annotation'})
         for child in annotation:
             tag = self._local_tag(child)
             if tag == 'p':
-                lines.append(f'<p>{self._inline_content(child)}</p>')
+                div.append(self._plain_p(child))
             elif tag == 'poem':
-                lines.append(self._convert_poem(child))
+                div.append(self._convert_poem(child))
             elif tag == 'cite':
-                lines.append(self._convert_cite(child))
+                div.append(self._convert_cite(child))
             elif tag == 'subtitle':
-                lines.append(self._convert_subtitle(child))
+                div.append(self._convert_subtitle(child))
             elif tag == 'empty-line':
-                lines.append('<p class="empty-line">&#160;</p>')
-        lines.append('</div>')
-        return '\n'.join(lines)
+                div.append(x('p', {'class': 'empty-line'}, text=NBSP))
+        return div
 
     def _convert_p(self, p_el):
-        """Конвертация параграфа."""
+        """Конвертация параграфа (с сохранением id, если был)."""
+        p = x('p')
         p_id = p_el.get('id', '')
-        id_attr = f' id="{escape_attr(p_id)}"' if p_id else ''
-        return f'<p{id_attr}>{self._inline_content(p_el)}</p>'
+        if p_id:
+            p.set('id', p_id)
+        self._append_inline(p, p_el)
+        return p
+
+    def _plain_p(self, p_el):
+        """Параграф без id: инлайн-содержимое в <p>."""
+        p = x('p')
+        self._append_inline(p, p_el)
+        return p
+
+    def _text_author_p(self, child):
+        """<p class="text-author">— …</p> для text-author внутри блоков."""
+        p = x('p', {'class': 'text-author'})
+        p.text = '— '
+        self._append_inline(p, child)
+        return p
 
     def _convert_poem(self, poem):
         """Конвертация стихотворения."""
-        lines = ['<div class="poem">']
+        div = x('div', {'class': 'poem'})
         for child in poem:
             tag = self._local_tag(child)
             if tag == 'title':
-                lines.append(self._convert_title(child, 4))
+                div.append(self._convert_title(child, 4))
             elif tag == 'epigraph':
-                lines.append(self._convert_epigraph(child))
+                div.append(self._convert_epigraph(child))
             elif tag == 'stanza':
-                lines.append('<div class="stanza">')
+                stanza = x('div', {'class': 'stanza'})
                 for v in fb2_findall(child, 'v'):
-                    lines.append(f'<p class="verse">{self._inline_content(v)}</p>')
-                lines.append('</div>')
+                    verse = x('p', {'class': 'verse'})
+                    self._append_inline(verse, v)
+                    stanza.append(verse)
+                div.append(stanza)
             elif tag == 'text-author':
-                lines.append(f'<p class="text-author">— {self._inline_content(child)}</p>')
+                div.append(self._text_author_p(child))
             elif tag == 'date':
-                lines.append(f'<p class="date">{self._inline_content(child)}</p>')
-        lines.append('</div>')
-        return '\n'.join(lines)
+                p = x('p', {'class': 'date'})
+                self._append_inline(p, child)
+                div.append(p)
+        return div
 
     def _convert_cite(self, cite):
         """Конвертация цитаты."""
-        lines = ['<blockquote class="cite">']
+        blockquote = x('blockquote', {'class': 'cite'})
         for child in cite:
             tag = self._local_tag(child)
             if tag == 'p':
-                lines.append(f'<p>{self._inline_content(child)}</p>')
+                blockquote.append(self._plain_p(child))
             elif tag == 'poem':
-                lines.append(self._convert_poem(child))
+                blockquote.append(self._convert_poem(child))
             elif tag == 'subtitle':
-                lines.append(self._convert_subtitle(child))
+                blockquote.append(self._convert_subtitle(child))
             elif tag == 'text-author':
-                lines.append(f'<p class="text-author">— {self._inline_content(child)}</p>')
+                blockquote.append(self._text_author_p(child))
             elif tag == 'empty-line':
-                lines.append('<p class="empty-line">&#160;</p>')
-        lines.append('</blockquote>')
-        return '\n'.join(lines)
+                blockquote.append(x('p', {'class': 'empty-line'}, text=NBSP))
+        return blockquote
 
     def _convert_image(self, image):
-        """Конвертация изображения."""
+        """Конвертация изображения или None, если бинарник не найден."""
         href = image.get(f'{{{XLINK_NS}}}href', '')
         img_file = self._get_image_filename(href)
-        if img_file:
-            alt = image.get('alt', '')
-            title = image.get('title', '')
-            title_attr = f' title="{escape_attr(title)}"' if title else ''
-            return f'<div class="image"><img src="{escape_attr(img_file)}" alt="{escape_attr(alt)}"{title_attr}/></div>'
-        return ''
+        if not img_file:
+            return None
+        img = x('img', {'src': img_file, 'alt': image.get('alt', '')})
+        title = image.get('title', '')
+        if title:
+            img.set('title', title)
+        div = x('div', {'class': 'image'})
+        div.append(img)
+        return div
 
     @staticmethod
     def _span_attrs(cell):
-        """colspan/rowspan-атрибуты ячейки таблицы для вывода в XHTML."""
-        attrs = ''
+        """colspan/rowspan-атрибуты ячейки таблицы."""
+        attrs = {}
         colspan = cell.get('colspan', '')
         rowspan = cell.get('rowspan', '')
         if colspan:
-            attrs += f' colspan="{escape_attr(colspan)}"'
+            attrs['colspan'] = colspan
         if rowspan:
-            attrs += f' rowspan="{escape_attr(rowspan)}"'
+            attrs['rowspan'] = rowspan
         return attrs
 
     def _convert_table(self, table):
         """Конвертация таблицы."""
-        lines = ['<table>']
+        tbl = x('table')
         for tr in fb2_findall(table, 'tr'):
-            lines.append('<tr>')
+            row = x('tr')
             for child in tr:
                 tag = self._local_tag(child)
                 if tag in ('th', 'td'):
-                    attrs = self._span_attrs(child)
-                    lines.append(f'<{tag}{attrs}>{self._inline_content(child)}</{tag}>')
-            lines.append('</tr>')
-        lines.append('</table>')
-        return '\n'.join(lines)
+                    cell = x(tag, self._span_attrs(child))
+                    self._append_inline(cell, child)
+                    row.append(cell)
+            tbl.append(row)
+        return tbl
 
-    def _inline_content(self, element):
-        """Конвертация инлайн-содержимого элемента."""
-        result = []
+    def _append_inline(self, parent, element):
+        """Добавляет инлайн-содержимое FB2-элемента в XHTML-элемент parent.
+
+        Смешанный контент (текст + дети) сохраняется через text/tail —
+        в таком виде ElementTree и сериализует порядок узлов и символов.
+        """
         if element.text:
-            result.append(self._escape(element.text))
+            parent.text = (parent.text or '') + element.text
         for child in element:
             tag = self._local_tag(child)
-            if tag == 'strong':
-                result.append(f'<strong>{self._inline_content(child)}</strong>')
-            elif tag == 'emphasis':
-                result.append(f'<em>{self._inline_content(child)}</em>')
-            elif tag == 'strikethrough':
-                result.append(f'<del>{self._inline_content(child)}</del>')
-            elif tag == 'sub':
-                result.append(f'<sub>{self._inline_content(child)}</sub>')
-            elif tag == 'sup':
-                result.append(f'<sup>{self._inline_content(child)}</sup>')
-            elif tag == 'code':
-                result.append(f'<code>{self._inline_content(child)}</code>')
-            elif tag == 'style':
-                result.append(f'<span>{self._inline_content(child)}</span>')
-            elif tag == 'a':
-                href = child.get(f'{{{XLINK_NS}}}href', '')
-                text = self._inline_content(child)
-                if href.startswith('#'):
-                    note_id = href[1:]
-                    if note_id in self.footnotes:
-                        result.append(
-                            f'<a epub:type="noteref" href="notes.xhtml#{escape_attr(note_id)}"'
-                            f' class="note-ref">{text}</a>'
-                        )
-                    else:
-                        result.append(f'<a href="{escape_attr(href)}">{text}</a>')
-                else:
-                    result.append(f'<a href="{escape_attr(href)}">{text}</a>')
-            elif tag == 'image':
+            if tag == 'image':
                 img_href = child.get(f'{{{XLINK_NS}}}href', '')
                 img_file = self._get_image_filename(img_href)
                 if img_file:
-                    result.append(f'<img src="{escape_attr(img_file)}" alt="" class="inline-image"/>')
+                    parent.append(x('img', {'src': img_file, 'alt': '',
+                                            'class': 'inline-image'}))
                 else:
-                    result.append(self._inline_content(child))
+                    # Картинка без бинарника: показываем её инлайн-содержимое
+                    self._append_inline(parent, child)
+            else:
+                node = self._inline_element(tag, child)
+                if node is not None:
+                    parent.append(node)
             if child.tail:
-                result.append(self._escape(child.tail))
-        return ''.join(result)
+                if len(parent):
+                    last = parent[-1]
+                    last.tail = (last.tail or '') + child.tail
+                else:
+                    parent.text = (parent.text or '') + child.tail
+
+    def _inline_element(self, tag, child):
+        """XHTML-элемент для инлайн-тега FB2 или None, если тег неизвестен."""
+        if tag in INLINE_TAGS:
+            el = x(INLINE_TAGS[tag])
+            self._append_inline(el, child)
+            return el
+        if tag == 'a':
+            href = child.get(f'{{{XLINK_NS}}}href', '')
+            if href.startswith('#') and href[1:] in self.footnotes:
+                attrib = {
+                    'href': f'notes.xhtml#{href[1:]}',
+                    f'{{{EPUB_NS}}}type': 'noteref',
+                    'class': 'note-ref',
+                }
+            else:
+                attrib = {'href': href}
+            a = x('a', attrib)
+            self._append_inline(a, child)
+            return a
+        return None
 
     def _local_tag(self, element):
         """Получение локального имени тега без namespace."""
         tag = element.tag
-        if '}' in tag:
+        if isinstance(tag, str) and '}' in tag:
             return tag.split('}', 1)[1]
         return tag
-
-    def _escape(self, text):
-        """HTML-экранирование текста."""
-        return escape_attr(text)
