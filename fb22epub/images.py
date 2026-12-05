@@ -142,9 +142,7 @@ def load_cover_image(path):
     fmt = _sniff_image_format(data)
     content_type = COVER_NATIVE_FORMATS.get(fmt)
     if content_type:
-        w, h = _sniff_image_size(data)
-        if w and h:
-            return data, content_type
+        return data, content_type
 
     try:
         from PIL import Image

@@ -4,7 +4,6 @@
 Lets you pick a specific .fb2/.zip file from the input folder and
 convert it to the output folder.
 """
-import os
 import sys
 from pathlib import Path
 

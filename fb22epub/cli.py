@@ -40,8 +40,8 @@ def main():
         sys.exit(1)
 
     try:
-        result = convert_fb2_to_epub(input_path, output_path, cover_path=cover_path)
-        print(f'Готово!')
+        convert_fb2_to_epub(input_path, output_path, cover_path=cover_path)
+        print('Готово!')
     except Exception as e:
         print(f'Ошибка конвертации: {e}')
         import traceback

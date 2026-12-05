@@ -202,7 +202,7 @@ th {
         print(f'EPUB создан: {output_path} '
               f'(файлов глав: {len(self.chapters)}, пунктов оглавления: {toc_items})')
 
-    def _smart_trim_inferred_title(self, s, max_chars=60, max_words=12):
+    def _smart_trim_inferred_title(self, s, max_chars=60):
         """Красиво обрезать предполагаемый заголовок."""
         if not s:
             return ''
@@ -731,7 +731,7 @@ th {
         lines.append(f'    <meta property="dcterms:modified">{now}</meta>')
         if self.book.series_name:
             lines.append(f'    <meta property="belongs-to-collection">{self._escape_xml(self.book.series_name)}</meta>')
-            lines.append(f'    <meta property="collection-type">series</meta>')
+            lines.append('    <meta property="collection-type">series</meta>')
         if self.book.series_number:
             lines.append(f'    <meta property="group-position">{escape_attr(self.book.series_number)}</meta>')
         lines.append('  </metadata>')
@@ -822,12 +822,5 @@ th {
 
     def _escape_xml(self, text):
         """XML-экранирование."""
-        if not text:
-            return ''
-        text = text.replace('&', '&amp;')
-        text = text.replace('<', '&lt;')
-        text = text.replace('>', '&gt;')
-        text = text.replace('"', '&quot;')
-        text = text.replace("'", '&apos;')
-        return text
+        return escape_attr(text)
 

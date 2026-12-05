@@ -15,7 +15,6 @@ class FB2ToXHTMLConverter:
         self.book = book
         self.footnotes = {}  # id -> xhtml content
         self.image_files = {}  # id -> filename
-        self.current_note_id = None
         self._anchors = {}  # id(section) -> anchor id
         self._prepare_images()
         self._parse_notes()
@@ -41,7 +40,6 @@ class FB2ToXHTMLConverter:
     def _parse_notes(self):
         """Парсинг примечаний из дополнительных body."""
         for body in self.book.extra_bodies:
-            body_name = body.get('name', '')
             for section in fb2_findall(body, 'section'):
                 section_id = section.get('id', '')
                 if section_id:
@@ -231,6 +229,18 @@ class FB2ToXHTMLConverter:
             return f'<div class="image"><img src="{escape_attr(img_file)}" alt="{escape_attr(alt)}"{title_attr}/></div>'
         return ''
 
+    @staticmethod
+    def _span_attrs(cell):
+        """colspan/rowspan-атрибуты ячейки таблицы для вывода в XHTML."""
+        attrs = ''
+        colspan = cell.get('colspan', '')
+        rowspan = cell.get('rowspan', '')
+        if colspan:
+            attrs += f' colspan="{escape_attr(colspan)}"'
+        if rowspan:
+            attrs += f' rowspan="{escape_attr(rowspan)}"'
+        return attrs
+
     def _convert_table(self, table):
         """Конвертация таблицы."""
         lines = ['<table>']
@@ -238,20 +248,9 @@ class FB2ToXHTMLConverter:
             lines.append('<tr>')
             for child in tr:
                 tag = self._local_tag(child)
-                if tag == 'th':
-                    colspan = child.get('colspan', '')
-                    rowspan = child.get('rowspan', '')
-                    attrs = ''
-                    if colspan: attrs += f' colspan="{escape_attr(colspan)}"'
-                    if rowspan: attrs += f' rowspan="{escape_attr(rowspan)}"'
-                    lines.append(f'<th{attrs}>{self._inline_content(child)}</th>')
-                elif tag == 'td':
-                    colspan = child.get('colspan', '')
-                    rowspan = child.get('rowspan', '')
-                    attrs = ''
-                    if colspan: attrs += f' colspan="{escape_attr(colspan)}"'
-                    if rowspan: attrs += f' rowspan="{escape_attr(rowspan)}"'
-                    lines.append(f'<td{attrs}>{self._inline_content(child)}</td>')
+                if tag in ('th', 'td'):
+                    attrs = self._span_attrs(child)
+                    lines.append(f'<{tag}{attrs}>{self._inline_content(child)}</{tag}>')
             lines.append('</tr>')
         lines.append('</table>')
         return '\n'.join(lines)
@@ -311,10 +310,4 @@ class FB2ToXHTMLConverter:
 
     def _escape(self, text):
         """HTML-экранирование текста."""
-        if not text:
-            return ''
-        text = text.replace('&', '&amp;')
-        text = text.replace('<', '&lt;')
-        text = text.replace('>', '&gt;')
-        text = text.replace('"', '&quot;')
-        return text
+        return escape_attr(text)

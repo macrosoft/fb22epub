@@ -16,8 +16,9 @@ def convert_fb2_to_epub(input_path, output_path=None, cover_path=None):
     """
     input_path = str(input_path)
     if output_path is None:
+        # splitext убирает расширение; для 'book.fb2.zip' убираем ещё и .fb2
         base = os.path.splitext(input_path)[0]
-        if base.endswith('.fb2'):
+        if base.lower().endswith('.fb2'):
             base = base[:-4]
         output_path = base + '.epub'
 
